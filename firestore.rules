@@ -1,0 +1,722 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Helper Primitives
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidElementId(id) {
+      return id is string && id.matches('^SMK2-[0-9]{2}$');
+    }
+
+    function isValidElementCode(code) {
+      return code is string && code.size() >= 1 && code.size() <= 32
+        && (code.matches('^SMK2-[0-9]{2}$') || code.matches('^[a-eA-E]\\.[0-9]+\\.[a-zA-Z]$'));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in ['smk2.slk@gmail.com', 'miqbalsyachjaya@gmail.com'];
+    }
+
+    function isValidEmailKey(key) {
+      return key is string && key.size() == 64 && key.matches('^[a-f0-9]{64}$');
+    }
+
+    function currentEmailKey() {
+      return isVerified() && ('email' in request.auth.token) && request.auth.token.email is string
+        ? hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower()
+        : '';
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function allowedEmailPath(key) {
+      return /databases/$(database)/documents/allowedEmails/$(key);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function isAllowedEmail() {
+      return isBootstrappedAdmin() || (
+        isVerified()
+        && currentEmailKey() != ''
+        && exists(allowedEmailPath(currentEmailKey()))
+        && get(allowedEmailPath(currentEmailKey())).data.active == true
+      );
+    }
+
+    function allowedRole() {
+      return exists(allowedEmailPath(currentEmailKey()))
+        ? get(allowedEmailPath(currentEmailKey())).data.role
+        : '';
+    }
+
+    // Any allowlisted user selects their active workflow role (ADMIN/PJK2/PLANT_HEAD) in the web app
+    function currentRole() {
+      return hasUserProfile()
+        ? get(userDocPath(request.auth.uid)).data.role
+        : (isBootstrappedAdmin() ? 'ADMIN' : (isAllowedEmail() ? allowedRole() : ''));
+    }
+
+    // Managing the allowlist, role passwords, periods & resets stays strictly restricted to Owner
+    function isAccessAdmin() {
+      return isBootstrappedAdmin();
+    }
+
+    function isAdmin() {
+      return isVerified() && isAllowedEmail() && currentRole() == 'ADMIN';
+    }
+
+    function isPortalMember() {
+      return isVerified() && isAllowedEmail() && (currentRole() in ['ADMIN', 'PJK2', 'PLANT_HEAD']);
+    }
+
+    function isValidRole(r) {
+      return r in ['ADMIN', 'PJK2', 'PLANT_HEAD'];
+    }
+
+    function isValidStatus(s) {
+      return s in [
+        'DRAFT_ATTACHMENT',
+        'PENDING_PJK2_REVIEW',
+        'REVISION_REQUIRED_PJK2',
+        'PENDING_PH_REVIEW',
+        'REVISION_REQUIRED_PH',
+        'APPROVED_FINAL'
+      ];
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalHttpsUrl(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (
+        data[key] is string
+        && data[key].size() <= maxLen
+        && (data[key].size() == 0 || data[key].matches('^https://[^\\s]+$'))
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints (Called on both Create and Update)
+    // ------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'sidebarCollapsed', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidRole(data.role)
+        && (!('sidebarCollapsed' in data) || data.sidebarCollapsed is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSmk2Element(data) {
+      return data.keys().hasAll([
+          'id', 'number', 'code', 'title', 'category', 'pillarIndex', 'legalBasis',
+          'status', 'currentVersion', 'pjk2RevCount', 'phRevCount',
+          'fileName', 'baseFileName', 'attachmentSummary', 'locked',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'number', 'code', 'title', 'category', 'pillarIndex', 'legalBasis',
+          'status', 'currentVersion', 'pjk2RevCount', 'phRevCount',
+          'driveFileId', 'webViewLink', 'fileName', 'baseFileName', 'previewUrl',
+          'attachmentSummary', 'adminNotes',
+          'pjk2ApprovedAt', 'pjk2ApprovedBy',
+          'finalApprovedAt', 'finalApprovedBy',
+          'locked', 'updatedAt', 'updatedBy'
+        ])
+        && isValidElementId(data.id)
+        && data.number is number && data.number >= 1 && data.number <= 97
+        && isValidElementCode(data.code)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 400
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.pillarIndex is number && data.pillarIndex >= 1 && data.pillarIndex <= 5
+        && data.legalBasis is string && data.legalBasis.size() <= 240
+        && isValidStatus(data.status)
+        && data.currentVersion is number && data.currentVersion >= 0 && data.currentVersion <= 500
+        && data.pjk2RevCount is number && data.pjk2RevCount >= 0 && data.pjk2RevCount <= 500
+        && data.phRevCount is number && data.phRevCount >= 0 && data.phRevCount <= 500
+        && isOptionalString(data, 'driveFileId', 200)
+        && isOptionalHttpsUrl(data, 'webViewLink', 500)
+        && data.fileName is string && data.fileName.size() <= 260
+        && data.baseFileName is string && data.baseFileName.size() <= 200
+        && isOptionalHttpsUrl(data, 'previewUrl', 500)
+        && data.attachmentSummary is string && data.attachmentSummary.size() <= 4000
+        && isOptionalString(data, 'adminNotes', 2000)
+        && (!('pjk2ApprovedAt' in data) || data.pjk2ApprovedAt == null || data.pjk2ApprovedAt is timestamp)
+        && isOptionalString(data, 'pjk2ApprovedBy', 160)
+        && (!('finalApprovedAt' in data) || data.finalApprovedAt == null || data.finalApprovedAt is timestamp)
+        && isOptionalString(data, 'finalApprovedBy', 160)
+        && data.locked is bool
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() <= 160;
+    }
+
+    function isValidRevision(data) {
+      return data.keys().hasAll([
+          'id', 'elementId', 'versionNumber', 'versionLabel', 'fileName',
+          'uploadedBy', 'uploadedByUid', 'uploadedAt',
+          'checklist', 'reviewerNotes', 'reviewerRole', 'decision'
+        ])
+        && data.keys().hasOnly([
+          'id', 'elementId', 'versionNumber', 'versionLabel', 'fileName',
+          'driveFileId', 'webViewLink', 'previewUrl',
+          'uploadedBy', 'uploadedByUid', 'uploadedAt',
+          'checklist', 'reviewerNotes', 'reviewerRole', 'decision', 'attachments'
+        ])
+        && isValidId(data.id)
+        && isValidElementId(data.elementId)
+        && data.versionNumber is number && data.versionNumber >= 0 && data.versionNumber <= 500
+        && data.versionLabel is string && data.versionLabel.size() >= 1 && data.versionLabel.size() <= 40
+        && data.fileName is string && data.fileName.size() <= 260
+        && isOptionalString(data, 'driveFileId', 200)
+        && isOptionalHttpsUrl(data, 'webViewLink', 500)
+        && isOptionalHttpsUrl(data, 'previewUrl', 500)
+        && data.uploadedBy is string && data.uploadedBy.size() <= 160
+        && data.uploadedByUid is string && data.uploadedByUid == request.auth.uid
+        && data.uploadedAt is timestamp && data.uploadedAt == request.time
+        && data.checklist is list && data.checklist.size() <= 50
+        && (data.checklist.size() == 0 || data.checklist[0] is map)
+        && (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 15 && (data.attachments.size() == 0 || data.attachments[0] is map)))
+        && data.reviewerNotes is string && data.reviewerNotes.size() <= 3000
+        && isValidRole(data.reviewerRole)
+        && data.decision in ['UPLOADED', 'REVISION_REQUESTED', 'ACC_BY_PJK2', 'ACC_BY_PH'];
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'id', 'targetRole', 'elementId', 'title', 'message',
+          'readBy', 'severity', 'createdByUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetRole', 'elementId', 'title', 'message',
+          'readBy', 'severity', 'createdByUid', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidRole(data.targetRole)
+        && isValidElementId(data.elementId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.readBy is list && data.readBy.size() <= 100
+        && (data.readBy.size() == 0 || data.readBy[0] is string)
+        && data.severity in ['info', 'warning', 'success', 'critical']
+        && data.createdByUid is string && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'action', 'elementId', 'actorUid', 'actorName',
+          'actorRole', 'previousStatus', 'nextStatus', 'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'id', 'action', 'elementId', 'actorUid', 'actorName',
+          'actorRole', 'previousStatus', 'nextStatus', 'fileName', 'note', 'timestamp'
+        ])
+        && isValidId(data.id)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && isValidElementId(data.elementId)
+        && data.actorUid is string && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 160
+        && isValidRole(data.actorRole)
+        && data.previousStatus is string && data.previousStatus.size() <= 64
+        && data.nextStatus is string && data.nextStatus.size() <= 64
+        && isOptionalString(data, 'fileName', 260)
+        && isOptionalString(data, 'note', 3000)
+        && data.timestamp is timestamp && data.timestamp == request.time;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['driveMode', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly([
+          'driveMode', 'sharedDriveId', 'folderDraftId', 'folderPjk2Id',
+          'folderPhId', 'folderFinalId', 'driveProxyUrl', 'webhookUrl',
+          'autoNotifyEmail', 'updatedAt', 'updatedBy'
+        ])
+        && data.driveMode in ['mock', 'live']
+        && isOptionalString(data, 'sharedDriveId', 128)
+        && isOptionalString(data, 'folderDraftId', 128)
+        && isOptionalString(data, 'folderPjk2Id', 128)
+        && isOptionalString(data, 'folderPhId', 128)
+        && isOptionalString(data, 'folderFinalId', 128)
+        && isOptionalHttpsUrl(data, 'driveProxyUrl', 300)
+        && isOptionalHttpsUrl(data, 'webhookUrl', 300)
+        && (!('autoNotifyEmail' in data) || data.autoNotifyEmail is bool)
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy.size() <= 160;
+    }
+
+    function isOptionalSaltedHash(data, key) {
+      return !(key in data) || (
+        data[key] is string
+        && data[key].size() == 97
+        && data[key].matches('^[a-f0-9]{32}:[a-f0-9]{64}$')
+      );
+    }
+
+    function isValidAllowedEmail(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'name', 'role', 'active',
+          'addedByUid', 'addedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'email', 'name', 'role', 'active', 'notes', 'accessPassHash',
+          'addedByUid', 'addedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmailKey(data.id)
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 200
+        && data.email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$')
+        && data.id == hashing.sha256(data.email.lower().toUtf8()).toHexString().lower()
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidRole(data.role)
+        && data.active is bool
+        && isOptionalString(data, 'notes', 300)
+        && isOptionalSaltedHash(data, 'accessPassHash')
+        && isValidId(data.addedByUid)
+        && data.addedByName is string && data.addedByName.size() >= 1 && data.addedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessPasswords(data) {
+      return data.keys().hasAll(['updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['adminHash', 'pjk2Hash', 'phHash', 'updatedAt', 'updatedBy'])
+        && isOptionalSaltedHash(data, 'adminHash')
+        && isOptionalSaltedHash(data, 'pjk2Hash')
+        && isOptionalSaltedHash(data, 'phHash')
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160;
+    }
+
+    // ------------------------------------------------------------------
+    // /allowedEmails/{emailKey} — Google Email Allowlist & Role Assignment
+    // ------------------------------------------------------------------
+    match /allowedEmails/{emailKey} {
+      allow get: if isValidEmailKey(emailKey)
+        && isVerified()
+        && (isAccessAdmin() || emailKey == currentEmailKey());
+      allow list: if isAccessAdmin() && existing().email > '';
+
+      allow create: if isValidEmailKey(emailKey)
+        && isAccessAdmin()
+        && isValidAllowedEmail(incoming())
+        && incoming().id == emailKey
+        && incoming().addedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidEmailKey(emailKey)
+        && isAccessAdmin()
+        && isValidAllowedEmail(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'role', 'active', 'notes', 'accessPassHash', 'updatedAt'
+        ]);
+
+      allow delete: if isValidEmailKey(emailKey) && isAccessAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /accessConfig/{docId} — Salted SHA-256 hashes for role passwords
+    // ------------------------------------------------------------------
+    match /accessConfig/{docId} {
+      allow get: if isValidId(docId) && isAllowedEmail();
+      allow list: if false;
+
+      allow create, update: if isValidId(docId)
+        && isAccessAdmin()
+        && isValidAccessPasswords(incoming());
+
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // /users/{uid} — PII isolated; any allowlisted email may pick active web role
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAccessAdmin());
+      allow list: if isAccessAdmin() && existing().email > '';
+
+      allow create: if isValidId(uid)
+        && isVerified()
+        && isValidUserProfile(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && request.auth.uid == uid
+        && isAllowedEmail();
+
+      allow update: if isValidId(uid)
+        && isVerified()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && request.auth.uid == uid
+        && isAllowedEmail()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'sidebarCollapsed', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // /elements/{elementId} — 97 SMK2 Audit Elements
+    // ------------------------------------------------------------------
+    function canUpdateElementAsRole(role) {
+      return isValidSmk2Element(incoming())
+        && incoming().id == existing().id
+        && incoming().number == existing().number
+        && incoming().code == existing().code
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Admin syncs official PDF element metadata (title/category/pillarIndex/legalBasis), even if locked
+          (
+            role == 'ADMIN'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'pillarIndex', 'legalBasis', 'updatedAt', 'updatedBy'
+            ])
+          )
+          || (
+            existing().locked == false
+            && (
+              // Action: Admin edits draft or uploads initial / revised document
+              (
+                role == 'ADMIN'
+                && existing().status in ['DRAFT_ATTACHMENT', 'REVISION_REQUIRED_PJK2', 'REVISION_REQUIRED_PH']
+                && (
+                  (existing().status == 'DRAFT_ATTACHMENT' && incoming().status in ['DRAFT_ATTACHMENT', 'PENDING_PJK2_REVIEW'])
+                  || (existing().status == 'REVISION_REQUIRED_PJK2' && incoming().status in ['REVISION_REQUIRED_PJK2', 'PENDING_PJK2_REVIEW'])
+                  || (existing().status == 'REVISION_REQUIRED_PH' && incoming().status in ['REVISION_REQUIRED_PH', 'PENDING_PH_REVIEW'])
+                )
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'currentVersion', 'driveFileId', 'webViewLink',
+                  'fileName', 'baseFileName', 'previewUrl',
+                  'attachmentSummary', 'adminNotes', 'updatedAt', 'updatedBy'
+                ])
+              )
+              // Action: Admin deletes an uploaded Drive file while in active review (returns element to Draft/Revision)
+              || (
+                role == 'ADMIN'
+                && existing().status in ['PENDING_PJK2_REVIEW', 'PENDING_PH_REVIEW']
+                && incoming().status in ['DRAFT_ATTACHMENT', 'REVISION_REQUIRED_PJK2', 'REVISION_REQUIRED_PH']
+                && !('driveFileId' in incoming())
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'driveFileId', 'webViewLink', 'previewUrl', 'updatedAt', 'updatedBy'
+                ])
+              )
+              // Action: PJK2 approves or requests revision
+              || (
+                role == 'PJK2'
+                && existing().status == 'PENDING_PJK2_REVIEW'
+                && (
+                  (
+                    incoming().status == 'REVISION_REQUIRED_PJK2'
+                    && incoming().pjk2RevCount == existing().pjk2RevCount + 1
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pjk2RevCount', 'updatedAt', 'updatedBy'])
+                  )
+                  || (
+                    incoming().status == 'PENDING_PH_REVIEW'
+                    && incoming().pjk2ApprovedAt == request.time
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fileName', 'pjk2ApprovedAt', 'pjk2ApprovedBy', 'updatedAt', 'updatedBy'])
+                  )
+                )
+              )
+              // Action: Plant Head approves (Final Lock) or requests revision
+              || (
+                role == 'PLANT_HEAD'
+                && existing().status == 'PENDING_PH_REVIEW'
+                && (
+                  (
+                    incoming().status == 'REVISION_REQUIRED_PH'
+                    && incoming().phRevCount == existing().phRevCount + 1
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'phRevCount', 'updatedAt', 'updatedBy'])
+                  )
+                  || (
+                    incoming().status == 'APPROVED_FINAL'
+                    && incoming().locked == true
+                    && incoming().finalApprovedAt == request.time
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fileName', 'finalApprovedAt', 'finalApprovedBy', 'locked', 'updatedAt', 'updatedBy'])
+                  )
+                )
+              )
+            )
+          )
+        );
+    }
+
+    match /elements/{elementId} {
+      allow get: if isValidElementId(elementId) && (isPortalMember() || isAccessAdmin());
+      allow list: if (isPortalMember() || isAccessAdmin()) && existing().pillarIndex >= 1;
+
+      allow create: if isValidElementId(elementId)
+        && (isAdmin() || isAccessAdmin())
+        && isValidSmk2Element(incoming())
+        && incoming().id == elementId
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidElementId(elementId)
+        && isVerified()
+        && isAllowedEmail()
+        && canUpdateElementAsRole(currentRole());
+
+      allow delete: if isValidElementId(elementId) && isAccessAdmin();
+
+      // Subcollection: Immutable Revisions & Review Checklists
+      match /revisions/{revId} {
+        allow get: if isValidElementId(elementId) && isValidId(revId) && (isPortalMember() || isAccessAdmin());
+        allow list: if isValidElementId(elementId) && (isPortalMember() || isAccessAdmin()) && existing().elementId == elementId;
+
+        allow create: if isValidElementId(elementId)
+          && isValidId(revId)
+          && isPortalMember()
+          && isValidRevision(incoming())
+          && incoming().id == revId
+          && incoming().elementId == elementId
+          && exists(/databases/$(database)/documents/elements/$(elementId))
+          && incoming().reviewerRole == currentRole();
+
+        allow update: if false;
+        allow delete: if isValidElementId(elementId) && isValidId(revId) && isAccessAdmin();
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // /notifications/{notifId} — Role-Aware Alerts
+    // ------------------------------------------------------------------
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isPortalMember()
+        && (isAdmin() || existing().targetRole == currentRole());
+
+      allow list: if isAccessAdmin()
+        || (isPortalMember() && (isAdmin() || existing().targetRole == currentRole()));
+
+      allow create: if isValidId(notifId)
+        && isPortalMember()
+        && isValidNotification(incoming())
+        && incoming().id == notifId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/elements/$(incoming().elementId));
+
+      allow update: if isValidId(notifId)
+        && isPortalMember()
+        && (isAdmin() || existing().targetRole == currentRole())
+        && isValidNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().targetRole == existing().targetRole
+        && incoming().elementId == existing().elementId
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
+
+      allow delete: if isValidId(notifId) && isAccessAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /auditLogs/{logId} — Immutable Append-Only Audit Trail
+    // ------------------------------------------------------------------
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (isPortalMember() || isAccessAdmin());
+      allow list: if (isPortalMember() || isAccessAdmin()) && existing().timestamp > timestamp.date(2000, 1, 1);
+
+      allow create: if isValidId(logId)
+        && isPortalMember()
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorRole == currentRole()
+        && exists(/databases/$(database)/documents/elements/$(incoming().elementId));
+
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAccessAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /settings/{settingId} — Drive Folder IDs & Notification Config
+    // ------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (isPortalMember() || isAccessAdmin());
+      allow list: if false;
+
+      allow create, update: if isValidId(settingId)
+        && isAdmin()
+        && isValidSettings(incoming());
+
+      allow delete: if isValidId(settingId) && isAccessAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /periods/{periodId} — Multi-Year SMK2 Reporting Periods (2027+)
+    // Period 2026 remains in root collections for full backward compatibility.
+    // ------------------------------------------------------------------
+    function isValidPeriodId(id) {
+      return id is string && id.size() == 4 && id.matches('^20[2-9][0-9]$');
+    }
+
+    function isValidPeriodDoc(data) {
+      return data.keys().hasAll(['id', 'year', 'label', 'createdAt', 'createdBy'])
+        && data.keys().hasOnly(['id', 'year', 'label', 'createdAt', 'createdBy'])
+        && isValidPeriodId(data.id)
+        && isValidPeriodId(data.year)
+        && data.id == data.year
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.createdAt is timestamp && data.createdAt == request.time
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 160;
+    }
+
+    match /periods/{periodId} {
+      allow get: if isValidPeriodId(periodId) && isPortalMember();
+      allow list: if isPortalMember() && existing().year > '';
+
+      allow create: if isValidPeriodId(periodId)
+        && isAccessAdmin()
+        && isValidPeriodDoc(incoming())
+        && incoming().id == periodId;
+
+      allow update, delete: if false;
+
+      match /elements/{elementId} {
+        allow get: if isValidPeriodId(periodId) && periodId != '2026' && isValidElementId(elementId) && (isPortalMember() || isAccessAdmin());
+        allow list: if isValidPeriodId(periodId) && periodId != '2026' && (isPortalMember() || isAccessAdmin()) && existing().pillarIndex >= 1;
+
+        allow create: if isValidPeriodId(periodId)
+          && periodId != '2026'
+          && isValidElementId(elementId)
+          && (isAdmin() || isAccessAdmin())
+          && isValidSmk2Element(incoming())
+          && incoming().id == elementId
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidPeriodId(periodId)
+          && periodId != '2026'
+          && isValidElementId(elementId)
+          && isVerified()
+          && isAllowedEmail()
+          && canUpdateElementAsRole(currentRole());
+
+        allow delete: if isValidPeriodId(periodId) && periodId != '2026' && isValidElementId(elementId) && isAccessAdmin();
+
+        match /revisions/{revId} {
+          allow get: if isValidPeriodId(periodId) && periodId != '2026' && isValidElementId(elementId) && isValidId(revId) && (isPortalMember() || isAccessAdmin());
+          allow list: if isValidPeriodId(periodId) && periodId != '2026' && isValidElementId(elementId) && (isPortalMember() || isAccessAdmin()) && existing().elementId == elementId;
+
+          allow create: if isValidPeriodId(periodId)
+            && periodId != '2026'
+            && isValidElementId(elementId)
+            && isValidId(revId)
+            && isPortalMember()
+            && isValidRevision(incoming())
+            && incoming().id == revId
+            && incoming().elementId == elementId
+            && exists(/databases/$(database)/documents/periods/$(periodId)/elements/$(elementId))
+            && incoming().reviewerRole == currentRole();
+
+          allow update: if false;
+          allow delete: if isValidPeriodId(periodId) && periodId != '2026' && isValidElementId(elementId) && isValidId(revId) && isAccessAdmin();
+        }
+      }
+
+      match /notifications/{notifId} {
+        allow get: if isValidPeriodId(periodId) && periodId != '2026' && isValidId(notifId)
+          && (isAccessAdmin() || (isPortalMember() && (isAdmin() || existing().targetRole == currentRole())));
+
+        allow list: if isValidPeriodId(periodId) && periodId != '2026'
+          && (isAccessAdmin() || (isPortalMember() && (isAdmin() || existing().targetRole == currentRole())));
+
+        allow create: if isValidPeriodId(periodId)
+          && periodId != '2026'
+          && isValidId(notifId)
+          && isPortalMember()
+          && isValidNotification(incoming())
+          && incoming().id == notifId
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/periods/$(periodId)/elements/$(incoming().elementId));
+
+        allow update: if isValidPeriodId(periodId)
+          && periodId != '2026'
+          && isValidId(notifId)
+          && isPortalMember()
+          && (isAdmin() || existing().targetRole == currentRole())
+          && isValidNotification(incoming())
+          && incoming().id == existing().id
+          && incoming().targetRole == existing().targetRole
+          && incoming().elementId == existing().elementId
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
+
+        allow delete: if isValidPeriodId(periodId) && periodId != '2026' && isValidId(notifId) && isAccessAdmin();
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isValidPeriodId(periodId) && periodId != '2026' && isValidId(logId) && (isPortalMember() || isAccessAdmin());
+        allow list: if isValidPeriodId(periodId) && periodId != '2026' && (isPortalMember() || isAccessAdmin()) && existing().timestamp > timestamp.date(2000, 1, 1);
+
+        allow create: if isValidPeriodId(periodId)
+          && periodId != '2026'
+          && isValidId(logId)
+          && isPortalMember()
+          && isValidAuditLog(incoming())
+          && incoming().id == logId
+          && incoming().actorRole == currentRole()
+          && exists(/databases/$(database)/documents/periods/$(periodId)/elements/$(incoming().elementId));
+
+        allow update: if false;
+        allow delete: if isValidPeriodId(periodId) && periodId != '2026' && isValidId(logId) && isAccessAdmin();
+      }
+
+      match /settings/{settingId} {
+        allow get: if isValidPeriodId(periodId) && periodId != '2026' && isValidId(settingId) && (isPortalMember() || isAccessAdmin());
+        allow list: if false;
+
+        allow create, update: if isValidPeriodId(periodId)
+          && periodId != '2026'
+          && isValidId(settingId)
+          && isAdmin()
+          && isValidSettings(incoming());
+
+        allow delete: if isValidPeriodId(periodId) && periodId != '2026' && isValidId(settingId) && isAccessAdmin();
+      }
+    }
+  }
+}
