@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { usePortal } from '../context/PortalContext';
 import { ElementRevision, ElementStatus, RevisionAttachment, UserRole } from '../types/smk2';
-import { formatTimestampID } from '../utils/filename';
+import { buildVersionedFileName, formatTimestampID } from '../utils/filename';
 import {
   DRIVE_ARCHIVE_FOLDER_NAME,
   DRIVE_DOCS_FOLDER_NAME,
@@ -263,7 +263,10 @@ export const EditLampiranView: React.FC = () => {
       selectedElement.status === ElementStatus.REVISION_REQUIRED_PH);
 
   const folderSpec = getElementFolderSpec(selectedElement.number);
-  const nextUploadFileName = `${folderSpec.masterBaseName}.pdf`;
+  const nextUploadFileName = buildVersionedFileName(
+    folderSpec.masterBaseName,
+    Math.max(1, selectedElement.currentVersion + 1)
+  );
   const isReuploadToPh = selectedElement.status === ElementStatus.REVISION_REQUIRED_PH;
   const nextRecipient = isReuploadToPh ? 'Plant Head' : 'PJK2';
   const targetFolderLabel = `${driveVaultRootName} / ${DRIVE_DOCS_FOLDER_NAME} / ${folderSpec.folderName}`;

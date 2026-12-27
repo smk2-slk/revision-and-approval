@@ -1902,7 +1902,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const nextVersion = Math.max(1, target.currentVersion + 1);
       const folderSpec = getElementFolderSpec(target.number);
       const cleanBase = folderSpec.masterBaseName;
-      const activeFileName = `${cleanBase}.pdf`;
+      const activeFileName = buildVersionedFileName(cleanBase, nextVersion);
       const nextStatus = isReuploadForPh
         ? ElementStatus.PENDING_PH_REVIEW
         : ElementStatus.PENDING_PJK2_REVIEW;
@@ -2065,9 +2065,12 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           });
         }
 
-        // Archive previous active master file ONLY after Firestore commit succeeds
+        // Archive previous active master file under its own existing filename ONLY after Firestore commit succeeds
         if (target.driveFileId && target.currentVersion > 0) {
-          const archiveName = `${cleanBase}_rev${target.currentVersion}.pdf`;
+          const archiveName =
+            target.fileName && /\.pdf$/i.test(target.fileName)
+              ? target.fileName
+              : buildVersionedFileName(cleanBase, target.currentVersion);
           await driveService
             .moveAndRenameFile({
               driveFileId: target.driveFileId,

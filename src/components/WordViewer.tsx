@@ -19,8 +19,7 @@ interface WordViewerProps {
 /**
  * View-Only PDF Viewer:
  * - Loads the real PDF binary from live Google Drive API v3 (or instant in-memory cache)
- *   and renders it natively via a PDF Blob URL so layout, fonts, and tables stay identical.
- * - Also provides a toggle to Google Drive's `/preview` iframe and direct Drive link.
+ *   and renders it cleanly via PdfCanvasViewer.
  * - Hides download/print affordances for non-admin reviewers (PJK2 / Plant Head).
  */
 export const WordViewer: React.FC<WordViewerProps> = ({
@@ -31,11 +30,7 @@ export const WordViewer: React.FC<WordViewerProps> = ({
 }) => {
   const { hasDriveToken, connectGoogleDrive, deleteElementDriveFile, pushToast } = usePortal();
   const hasLiveDriveFile = Boolean(element.driveFileId);
-  const drivePreviewUrl = hasLiveDriveFile
-    ? element.previewUrl || driveService.getPreviewUrl(element.driveFileId!)
-    : undefined;
 
-  const [renderMode, setRenderMode] = useState<'pdf' | 'iframe'>('pdf');
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,11 +43,6 @@ export const WordViewer: React.FC<WordViewerProps> = ({
   const isAdmin = viewerRole === UserRole.ADMIN;
 
   useEffect(() => {
-    setRenderMode('pdf');
-  }, [element.id, element.driveFileId]);
-
-  useEffect(() => {
-    if (renderMode !== 'pdf') return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -111,7 +101,7 @@ export const WordViewer: React.FC<WordViewerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [element.id, element.driveFileId, element.updatedAt, renderMode, hasDriveToken, refreshKey]);
+  }, [element.id, element.driveFileId, element.updatedAt, hasDriveToken, refreshKey]);
 
   const handleReconnect = async () => {
     setConnecting(true);
@@ -179,28 +169,6 @@ export const WordViewer: React.FC<WordViewerProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          {hasLiveDriveFile && (
-            <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-md">
-              <button
-                type="button"
-                onClick={() => setRenderMode('pdf')}
-                className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer ${
-                  renderMode === 'pdf' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Pratinjau PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => setRenderMode('iframe')}
-                className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer ${
-                  renderMode === 'iframe' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Drive Embed
-              </button>
-            </div>
-          )}
 
           {isAdmin ? (
             <>
@@ -257,15 +225,7 @@ export const WordViewer: React.FC<WordViewerProps> = ({
         }`}
         onContextMenu={!isAdmin ? (e) => e.preventDefault() : undefined}
       >
-        {renderMode === 'iframe' && hasLiveDriveFile && drivePreviewUrl ? (
-          <iframe
-            title={`Pratinjau ${element.fileName}`}
-            src={drivePreviewUrl}
-            className="w-full h-full border-0 bg-white"
-            sandbox="allow-scripts allow-same-origin"
-            allow="autoplay"
-          />
-        ) : loading ? (
+        {loading ? (
           <div className="p-8 space-y-4 max-w-3xl mx-auto">
             <div className="h-6 w-2/3 bg-slate-200 rounded animate-pulse" />
             <div className="h-4 w-full bg-slate-200 rounded animate-pulse" />
@@ -310,21 +270,6 @@ export const WordViewer: React.FC<WordViewerProps> = ({
             className="h-full"
           />
         ) : null}
-      </div>
-
-      {/* Security Enforcement Footer Note */}
-      <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
-        <span>
-          Sumber:{' '}
-          {hasLiveDriveFile
-            ? renderMode === 'iframe'
-              ? 'Google Drive /preview iframe'
-              : 'Google Drive API v3 (PDF Viewer)'
-            : 'Belum ada file PDF di Google Drive'}
-        </span>
-        <span>
-          Proteksi produksi: aktifkan <span className="font-mono">copyRequiresWriterPermission: true</span> pada Drive API v3
-        </span>
       </div>
 
       <ConfirmModal
