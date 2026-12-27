@@ -132,14 +132,7 @@ export interface PortalSettings {
   updatedBy: string;
 }
 
-export const OWNER_ADMIN_EMAIL = 'smk2.slk@gmail.com';
-export const OWNER_ADMIN_EMAILS = ['smk2.slk@gmail.com', 'miqbalsyachjaya@gmail.com'] as const;
-
-export function isOwnerAdminEmail(email?: string | null): boolean {
-  if (!email) return false;
-  const clean = email.trim().toLowerCase();
-  return (OWNER_ADMIN_EMAILS as readonly string[]).includes(clean);
-}
+export const OWNER_ADMIN_EMAIL = 'miqbalsyachjaya@gmail.com';
 
 export const DEFAULT_PERIOD = '2026';
 export const DEFAULT_PERIOD_YEARS: string[] = ['2026', '2027', '2028'];
