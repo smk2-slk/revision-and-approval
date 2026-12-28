@@ -508,7 +508,8 @@ service cloud.firestore {
 
         allow create: if isValidElementId(elementId)
           && isValidId(revId)
-          && isPortalMember()
+          && isVerified()
+          && isAllowedEmail()
           && isValidRevision(incoming())
           && incoming().id == revId
           && incoming().elementId == elementId
@@ -560,7 +561,8 @@ service cloud.firestore {
       allow list: if (isPortalMember() || isAccessAdmin()) && existing().timestamp > timestamp.date(2000, 1, 1);
 
       allow create: if isValidId(logId)
-        && isPortalMember()
+        && isVerified()
+        && isAllowedEmail()
         && isValidAuditLog(incoming())
         && incoming().id == logId
         && incoming().actorRole == currentRole()
@@ -643,7 +645,8 @@ service cloud.firestore {
             && periodId != '2026'
             && isValidElementId(elementId)
             && isValidId(revId)
-            && isPortalMember()
+            && isVerified()
+            && isAllowedEmail()
             && isValidRevision(incoming())
             && incoming().id == revId
             && incoming().elementId == elementId
@@ -695,7 +698,8 @@ service cloud.firestore {
         allow create: if isValidPeriodId(periodId)
           && periodId != '2026'
           && isValidId(logId)
-          && isPortalMember()
+          && isVerified()
+          && isAllowedEmail()
           && isValidAuditLog(incoming())
           && incoming().id == logId
           && incoming().actorRole == currentRole()

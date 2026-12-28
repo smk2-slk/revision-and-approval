@@ -155,8 +155,8 @@ function inspectElementSchema(data: Record<string, unknown>): string[] {
   if (typeof data.pjk2RevCount !== 'number' || data.pjk2RevCount < 0 || data.pjk2RevCount > 500) issues.push(`pjk2RevCount:${String(data.pjk2RevCount)}`);
   if (typeof data.phRevCount !== 'number' || data.phRevCount < 0 || data.phRevCount > 500) issues.push(`phRevCount:${String(data.phRevCount)}`);
   if ('driveFileId' in data && data.driveFileId != null && (typeof data.driveFileId !== 'string' || data.driveFileId.length > 200)) issues.push(`driveFileId:${typeof data.driveFileId}`);
-  if ('webViewLink' in data && data.webViewLink != null && (typeof data.webViewLink !== 'string' || data.webViewLink.length > 500)) issues.push(`webViewLink:${typeof data.webViewLink}`);
-  if ('previewUrl' in data && data.previewUrl != null && (typeof data.previewUrl !== 'string' || data.previewUrl.length > 500)) issues.push(`previewUrl:${typeof data.previewUrl}`);
+  if ('webViewLink' in data && data.webViewLink != null && (typeof data.webViewLink !== 'string' || data.webViewLink.length > 500 || (data.webViewLink.length > 0 && !/^https:\/\/[^\s]+$/.test(data.webViewLink)))) issues.push(`webViewLink:${typeof data.webViewLink}`);
+  if ('previewUrl' in data && data.previewUrl != null && (typeof data.previewUrl !== 'string' || data.previewUrl.length > 500 || (data.previewUrl.length > 0 && !/^https:\/\/[^\s]+$/.test(data.previewUrl)))) issues.push(`previewUrl:${typeof data.previewUrl}`);
   if (typeof data.fileName !== 'string' || data.fileName.length > 260) issues.push(`fileName:${typeof data.fileName}:${String(data.fileName || '').length}`);
   if (typeof data.baseFileName !== 'string' || data.baseFileName.length > 200) issues.push(`baseFileName:${typeof data.baseFileName}:${String(data.baseFileName || '').length}`);
   if (typeof data.attachmentSummary !== 'string' || data.attachmentSummary.length > 4000) issues.push(`attachmentSummary:${typeof data.attachmentSummary}:${String(data.attachmentSummary || '').length}`);
@@ -2804,8 +2804,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             uploadedAt: serverTimestamp(),
           });
           batch.set(doc(db, notifsPath, notifId), notifPayload);
+          batch.set(doc(db, auditPath, auditId), auditPayload);
+          await batch.commit();
+
+          // Secondary informational alert to PJK2 runs outside the atomic approval batch
+          // so it never blocks Plant Head's final approval or hits batch rule-read limits.
           if (extraNotifId) {
-            batch.set(doc(db, notifsPath, extraNotifId), {
+            await setDoc(doc(db, notifsPath, extraNotifId), {
               id: extraNotifId,
               targetRole: UserRole.PJK2,
               elementId,
@@ -2815,10 +2820,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               severity: 'success' as const,
               createdByUid: firebaseUser.uid,
               createdAt: serverTimestamp(),
-            });
+            }).catch(() => {});
           }
-          batch.set(doc(db, auditPath, auditId), auditPayload);
-          await batch.commit();
         } else {
           await appendNotificationAndAudit({
             notif: isAcc
